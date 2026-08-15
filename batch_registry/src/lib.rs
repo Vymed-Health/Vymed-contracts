@@ -27,7 +27,7 @@
 
 use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype,
-    log, Address, BytesN, Env, String, Vec,
+    log, Address, Bytes, Env, String, Vec,
 };
 
 // ---------------------------------------------------------------------------
@@ -38,8 +38,8 @@ use soroban_sdk::{
 pub type BatchId = String;
 
 /// A SHA-256 hash used to anchor off-chain metadata (e.g. GS1 DataMatrix
-/// content, certificate PDF).
-pub type Hash = BytesN<32>;
+/// content, certificate PDF). Stored as a variable-length byte string.
+pub type Hash = Bytes;
 
 /// A timestamp stored as a Unix epoch second (u64).
 pub type Timestamp = u64;

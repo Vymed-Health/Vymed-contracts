@@ -19,7 +19,7 @@ jobs:
       - name: Build contract
         run: cargo build --manifest-path batch_registry/Cargo.toml --locked
       - name: Test contract
-        run: cargo test --manifest-path batch_registry/Cargo.toml --locked
+        run: cargo test --manifest-path batch_registry/Cargo.toml --locked --features testutils
 
   python-tests:
     runs-on: ubuntu-latest

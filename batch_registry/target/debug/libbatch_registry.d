@@ -1,0 +1,1 @@
+/home/vrickcode/Documents/code/drips/my_projects/Vymed-Health/Vymed-contracts/batch_registry/target/debug/libbatch_registry.so: /home/vrickcode/Documents/code/drips/my_projects/Vymed-Health/Vymed-contracts/batch_registry/src/lib.rs

@@ -1,0 +1,10 @@
+/home/vrickcode/Documents/code/drips/my_projects/Vymed-Health/Vymed-contracts/batch_registry/target/debug/deps/arbitrary-09cca259e13b31a4.d: /home/vrickcode/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/arbitrary-1.3.2/src/lib.rs /home/vrickcode/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/arbitrary-1.3.2/src/error.rs /home/vrickcode/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/arbitrary-1.3.2/src/unstructured.rs /home/vrickcode/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/arbitrary-1.3.2/src/size_hint.rs
+
+/home/vrickcode/Documents/code/drips/my_projects/Vymed-Health/Vymed-contracts/batch_registry/target/debug/deps/libarbitrary-09cca259e13b31a4.rlib: /home/vrickcode/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/arbitrary-1.3.2/src/lib.rs /home/vrickcode/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/arbitrary-1.3.2/src/error.rs /home/vrickcode/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/arbitrary-1.3.2/src/unstructured.rs /home/vrickcode/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/arbitrary-1.3.2/src/size_hint.rs
+
+/home/vrickcode/Documents/code/drips/my_projects/Vymed-Health/Vymed-contracts/batch_registry/target/debug/deps/libarbitrary-09cca259e13b31a4.rmeta: /home/vrickcode/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/arbitrary-1.3.2/src/lib.rs /home/vrickcode/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/arbitrary-1.3.2/src/error.rs /home/vrickcode/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/arbitrary-1.3.2/src/unstructured.rs /home/vrickcode/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/arbitrary-1.3.2/src/size_hint.rs
+
+/home/vrickcode/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/arbitrary-1.3.2/src/lib.rs:
+/home/vrickcode/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/arbitrary-1.3.2/src/error.rs:
+/home/vrickcode/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/arbitrary-1.3.2/src/unstructured.rs:
+/home/vrickcode/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/arbitrary-1.3.2/src/size_hint.rs:

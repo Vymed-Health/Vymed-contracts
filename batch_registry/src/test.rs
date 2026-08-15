@@ -2,7 +2,7 @@
 //!
 //! Run with:
 //! ```bash
-//! cargo test
+//! cargo test --features testutils
 //! ```
 
 #![cfg(test)]
@@ -10,15 +10,18 @@
 use super::*;
 use soroban_sdk::{
     testutils::{Address as _, Ledger},
-    Address, BytesN, Env, String, Vec,
+    Address, Env, String,
 };
 
-/// Helper to create a test environment with a default manufacturer address.
-fn setup_test() -> (Env, Address) {
+/// Helper to create a test environment, contract id, and default
+/// manufacturer address. The client is created per-test so it can borrow
+/// the env.
+fn setup_test() -> (Env, Address, Address) {
     let env = Env::default();
-    let manufacturer = Address::generate(&env);
     env.mock_all_auths();
-    (env, manufacturer)
+    let contract_id = env.register_contract(None, BatchRegistry);
+    let manufacturer = Address::generate(&env);
+    (env, manufacturer, contract_id)
 }
 
 /// Helper for valid `RegisterBatchArgs`.
@@ -38,25 +41,20 @@ fn valid_args(env: &Env) -> RegisterBatchArgs {
 
 #[test]
 fn test_register_batch_success() {
-    let (env, manufacturer) = setup_test();
+    let (env, manufacturer, contract_id) = setup_test();
+    let client = BatchRegistryClient::new(&env, &contract_id);
     let batch_id = String::from_str(&env, "BATCH001");
 
     let args = valid_args(&env);
-    let result = BatchRegistry::register_batch(
-        env.clone(),
-        manufacturer.clone(),
-        batch_id.clone(),
-        args,
-    );
-    assert!(result.is_ok());
+    client.register_batch(&manufacturer, &batch_id, &args);
 
-    let info = BatchRegistry::get_batch_info(env.clone(), batch_id.clone()).unwrap();
+    let info = client.get_batch_info(&batch_id);
     assert_eq!(info.drug_name, String::from_str(&env, "Amoxicillin 500mg"));
     assert_eq!(info.total_units, 10_000);
     assert_eq!(info.status, BatchStatus::Active);
 
     // Check provenance contains initial registration event
-    let provenance = BatchRegistry::get_provenance(env.clone(), batch_id.clone()).unwrap();
+    let provenance = client.get_provenance(&batch_id);
     assert_eq!(provenance.events.len(), 1);
     assert_eq!(
         provenance.events.get(0).unwrap().event_type,
@@ -64,33 +62,29 @@ fn test_register_batch_success() {
     );
 }
 
-
 #[test]
 fn test_register_batch_duplicate() {
-    let (env, manufacturer) = setup_test();
+    let (env, manufacturer, contract_id) = setup_test();
+    let client = BatchRegistryClient::new(&env, &contract_id);
     let batch_id = String::from_str(&env, "DUP001");
 
     let args = valid_args(&env);
-    assert!(BatchRegistry::register_batch(
-        env.clone(),
-        manufacturer.clone(),
-        batch_id.clone(),
-        args.clone(),
-    )
-    .is_ok());
+    client.register_batch(&manufacturer, &batch_id, &args);
 
-    let result = BatchRegistry::register_batch(
-        env.clone(),
-        manufacturer.clone(),
-        batch_id.clone(),
-        args,
-    );
+    let result = env.as_contract(&contract_id, || {
+        BatchRegistry::register_batch(
+            env.clone(),
+            manufacturer.clone(),
+            batch_id.clone(),
+            args.clone(),
+        )
+    });
     assert_eq!(result, Err(ContractError::BatchAlreadyExists));
 }
 
 #[test]
 fn test_register_batch_invalid_dates() {
-    let (env, manufacturer) = setup_test();
+    let (env, manufacturer, contract_id) = setup_test();
     let batch_id = String::from_str(&env, "BAD001");
 
     let args = RegisterBatchArgs {
@@ -101,33 +95,31 @@ fn test_register_batch_invalid_dates() {
         metadata_hash: None,
     };
 
-    let result = BatchRegistry::register_batch(
-        env.clone(),
-        manufacturer.clone(),
-        batch_id,
-        args,
-    );
+    let result = env.as_contract(&contract_id, || {
+        BatchRegistry::register_batch(env.clone(), manufacturer.clone(), batch_id.clone(), args)
+    });
     assert_eq!(result, Err(ContractError::InvalidDates));
 }
 
 #[test]
 fn test_batch_exists() {
-    let (env, manufacturer) = setup_test();
+    let (env, manufacturer, contract_id) = setup_test();
+    let client = BatchRegistryClient::new(&env, &contract_id);
     let batch_id = String::from_str(&env, "EXISTS01");
 
-    assert!(!BatchRegistry::batch_exists(env.clone(), batch_id.clone()));
+    assert!(!client.batch_exists(&batch_id));
 
     let args = valid_args(&env);
-    BatchRegistry::register_batch(env.clone(), manufacturer, batch_id.clone(), args).unwrap();
+    client.register_batch(&manufacturer, &batch_id, &args);
 
-    assert!(BatchRegistry::batch_exists(env.clone(), batch_id));
+    assert!(client.batch_exists(&batch_id));
 }
 
 #[test]
 fn test_get_nonexistent_batch_info() {
-    let env = Env::default();
+    let (env, _manufacturer, contract_id) = setup_test();
     let batch_id = String::from_str(&env, "GHOST999");
-    let result = BatchRegistry::get_batch_info(env.clone(), batch_id);
+    let result = env.as_contract(&contract_id, || BatchRegistry::get_batch_info(env.clone(), batch_id));
     assert_eq!(result, Err(ContractError::BatchNotFound));
 }
 
@@ -137,24 +129,22 @@ fn test_get_nonexistent_batch_info() {
 
 #[test]
 fn test_record_event_success() {
-    let (env, manufacturer) = setup_test();
+    let (env, manufacturer, contract_id) = setup_test();
+    let client = BatchRegistryClient::new(&env, &contract_id);
     let batch_id = String::from_str(&env, "EVT001");
 
     let args = valid_args(&env);
-    BatchRegistry::register_batch(env.clone(), manufacturer.clone(), batch_id.clone(), args)
-        .unwrap();
+    client.register_batch(&manufacturer, &batch_id, &args);
 
     let distributor = Address::generate(&env);
-    let result = BatchRegistry::record_event(
-        env.clone(),
-        distributor.clone(),
-        batch_id.clone(),
-        String::from_str(&env, "Shipped"),
-        String::from_str(&env, "To Distributor A"),
+    client.record_event(
+        &distributor,
+        &batch_id,
+        &String::from_str(&env, "Shipped"),
+        &String::from_str(&env, "To Distributor A"),
     );
-    assert!(result.is_ok());
 
-    let provenance = BatchRegistry::get_provenance(env.clone(), batch_id.clone()).unwrap();
+    let provenance = client.get_provenance(&batch_id);
     assert_eq!(provenance.events.len(), 2);
     assert_eq!(
         provenance.events.get(1).unwrap().event_type,
@@ -164,19 +154,21 @@ fn test_record_event_success() {
 
 #[test]
 fn test_record_event_on_nonexistent_batch() {
-    let (env, _) = setup_test();
+    let (env, _manufacturer, contract_id) = setup_test();
     let batch_id = String::from_str(&env, "NONEXIST");
 
-    let result = BatchRegistry::record_event(
-        env.clone(),
-        Address::generate(&env),
-        batch_id,
-        String::from_str(&env, "Test"),
-        String::from_str(&env, "Should fail"),
-    );
+    let actor = Address::generate(&env);
+    let result = env.as_contract(&contract_id, || {
+        BatchRegistry::record_event(
+            env.clone(),
+            actor.clone(),
+            batch_id.clone(),
+            String::from_str(&env, "Test"),
+            String::from_str(&env, "Should fail"),
+        )
+    });
     assert_eq!(result, Err(ContractError::BatchNotFound));
 }
-
 
 // ---------------------------------------------------------------------------
 // Recall tests
@@ -184,53 +176,54 @@ fn test_record_event_on_nonexistent_batch() {
 
 #[test]
 fn test_recall_batch_success() {
-    let (env, manufacturer) = setup_test();
+    let (env, manufacturer, contract_id) = setup_test();
+    let client = BatchRegistryClient::new(&env, &contract_id);
     let batch_id = String::from_str(&env, "REC001");
 
     let args = valid_args(&env);
-    BatchRegistry::register_batch(env.clone(), manufacturer.clone(), batch_id.clone(), args)
-        .unwrap();
+    client.register_batch(&manufacturer, &batch_id, &args);
 
     let reason = String::from_str(&env, "Quality control failure");
-    let result = BatchRegistry::recall_batch(
-        env.clone(),
-        manufacturer.clone(),
-        batch_id.clone(),
-        reason,
-    );
-    assert!(result.is_ok());
+    client.recall_batch(&manufacturer, &batch_id, &reason);
 
-    let info = BatchRegistry::get_batch_info(env.clone(), batch_id.clone()).unwrap();
+    let info = client.get_batch_info(&batch_id);
     assert_eq!(info.status, BatchStatus::Recalled);
 }
 
 #[test]
 fn test_recall_batch_unauthorized() {
-    let (env, manufacturer) = setup_test();
+    let (env, manufacturer, contract_id) = setup_test();
+    let client = BatchRegistryClient::new(&env, &contract_id);
     let batch_id = String::from_str(&env, "REC002");
 
     let args = valid_args(&env);
-    BatchRegistry::register_batch(env.clone(), manufacturer, batch_id.clone(), args).unwrap();
+    client.register_batch(&manufacturer, &batch_id, &args);
 
     let random = Address::generate(&env);
-    let result = BatchRegistry::recall_batch(
-        env.clone(),
-        random,
-        batch_id,
-        String::from_str(&env, "Testing"),
-    );
+    let result = env.as_contract(&contract_id, || {
+        BatchRegistry::recall_batch(
+            env.clone(),
+            random.clone(),
+            batch_id.clone(),
+            String::from_str(&env, "Testing"),
+        )
+    });
     assert_eq!(result, Err(ContractError::Unauthorized));
 }
 
 #[test]
 fn test_recall_nonexistent_batch() {
-    let (env, _) = setup_test();
-    let result = BatchRegistry::recall_batch(
-        env.clone(),
-        Address::generate(&env),
-        String::from_str(&env, "FAKE001"),
-        String::from_str(&env, "N/A"),
-    );
+    let (env, _manufacturer, contract_id) = setup_test();
+    let random = Address::generate(&env);
+    let batch_id = String::from_str(&env, "FAKE001");
+    let result = env.as_contract(&contract_id, || {
+        BatchRegistry::recall_batch(
+            env.clone(),
+            random.clone(),
+            batch_id.clone(),
+            String::from_str(&env, "N/A"),
+        )
+    });
     assert_eq!(result, Err(ContractError::BatchNotFound));
 }
 
@@ -240,38 +233,32 @@ fn test_recall_nonexistent_batch() {
 
 #[test]
 fn test_complete_batch_success() {
-    let (env, manufacturer) = setup_test();
+    let (env, manufacturer, contract_id) = setup_test();
+    let client = BatchRegistryClient::new(&env, &contract_id);
     let batch_id = String::from_str(&env, "COMP001");
 
     let args = valid_args(&env);
-    BatchRegistry::register_batch(env.clone(), manufacturer.clone(), batch_id.clone(), args)
-        .unwrap();
+    client.register_batch(&manufacturer, &batch_id, &args);
 
-    let result = BatchRegistry::complete_batch(env.clone(), manufacturer.clone(), batch_id.clone());
-    assert!(result.is_ok());
+    client.complete_batch(&manufacturer, &batch_id);
 
-    let info = BatchRegistry::get_batch_info(env.clone(), batch_id).unwrap();
+    let info = client.get_batch_info(&batch_id);
     assert_eq!(info.status, BatchStatus::Completed);
 }
 
 #[test]
 fn test_complete_recalled_batch_fails() {
-    let (env, manufacturer) = setup_test();
+    let (env, manufacturer, contract_id) = setup_test();
+    let client = BatchRegistryClient::new(&env, &contract_id);
     let batch_id = String::from_str(&env, "COMP002");
 
     let args = valid_args(&env);
-    BatchRegistry::register_batch(env.clone(), manufacturer.clone(), batch_id.clone(), args)
-        .unwrap();
+    client.register_batch(&manufacturer, &batch_id, &args);
+    client.recall_batch(&manufacturer, &batch_id, &String::from_str(&env, "Reason"));
 
-    BatchRegistry::recall_batch(
-        env.clone(),
-        manufacturer.clone(),
-        batch_id.clone(),
-        String::from_str(&env, "Reason"),
-    )
-    .unwrap();
-
-    let result = BatchRegistry::complete_batch(env.clone(), manufacturer, batch_id);
+    let result = env.as_contract(&contract_id, || {
+        BatchRegistry::complete_batch(env.clone(), manufacturer.clone(), batch_id.clone())
+    });
     assert_eq!(result, Err(ContractError::InvalidStatus));
 }
 
@@ -281,35 +268,30 @@ fn test_complete_recalled_batch_fails() {
 
 #[test]
 fn test_full_provenance_flow() {
-    let (env, manufacturer) = setup_test();
+    let (env, manufacturer, contract_id) = setup_test();
+    let client = BatchRegistryClient::new(&env, &contract_id);
     let batch_id = String::from_str(&env, "FLOW001");
 
     let args = valid_args(&env);
-    BatchRegistry::register_batch(env.clone(), manufacturer.clone(), batch_id.clone(), args)
-        .unwrap();
+    client.register_batch(&manufacturer, &batch_id, &args);
 
     let dist_a = Address::generate(&env);
     let dist_b = Address::generate(&env);
 
-    BatchRegistry::record_event(
-        env.clone(),
-        dist_a.clone(),
-        batch_id.clone(),
-        String::from_str(&env, "Received"),
-        String::from_str(&env, "Distributor A warehouse"),
-    )
-    .unwrap();
+    client.record_event(
+        &dist_a,
+        &batch_id,
+        &String::from_str(&env, "Received"),
+        &String::from_str(&env, "Distributor A warehouse"),
+    );
+    client.record_event(
+        &dist_b,
+        &batch_id,
+        &String::from_str(&env, "Received"),
+        &String::from_str(&env, "Distributor B warehouse"),
+    );
 
-    BatchRegistry::record_event(
-        env.clone(),
-        dist_b.clone(),
-        batch_id.clone(),
-        String::from_str(&env, "Received"),
-        String::from_str(&env, "Distributor B warehouse"),
-    )
-    .unwrap();
-
-    let provenance = BatchRegistry::get_provenance(env.clone(), batch_id).unwrap();
+    let provenance = client.get_provenance(&batch_id);
     assert_eq!(provenance.events.len(), 3);
     assert_eq!(
         provenance.events.get(0).unwrap().event_type,
