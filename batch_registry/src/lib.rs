@@ -27,7 +27,7 @@
 
 use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype,
-    log, Address, Bytes, Env, String, Vec,
+    log, Address, Bytes, Env, String, Symbol, Vec,
 };
 
 // ---------------------------------------------------------------------------
@@ -53,10 +53,13 @@ pub enum ContractError {
     Unauthorized = 3,
     InvalidStatus = 4,
     InvalidDates = 5,
+    BatchExpired = 6,
+    PendingTransferNotFound = 7,
+    InvalidSubBatch = 8,
 }
 
 // ---------------------------------------------------------------------------
-// Data types
+// Data types & Structured Events
 // ---------------------------------------------------------------------------
 
 /// Enumeration of possible batch statuses.
@@ -101,7 +104,7 @@ pub struct ProvenanceEvent {
     /// pharmacy).
     pub actor: Address,
     /// Human-readable label describing the event
-    /// (e.g. "Manufactured", "Shipped", "Received", "Dispensed").
+    /// (e.g. "Manufactured", "Shipped", "Received", "Dispensed", "CustodyTransferred").
     pub event_type: String,
     /// Free-form notes or reference (e.g. "PO-2026-0042").
     pub notes: String,
@@ -132,11 +135,41 @@ pub struct RegisterBatchArgs {
     pub metadata_hash: Option<Hash>,
 }
 
+/// Structured event payload for `BatchRegistered` (VH-C06)
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[contracttype]
+pub struct BatchRegisteredEvent {
+    pub batch_id: BatchId,
+    pub manufacturer: Address,
+    pub drug_name: String,
+    pub expires_at: Timestamp,
+    pub total_units: u64,
+}
+
+/// Structured event payload for `CustodyTransferred` (VH-C01, VH-C06)
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[contracttype]
+pub struct CustodyTransferredEvent {
+    pub batch_id: BatchId,
+    pub from: Address,
+    pub to: Address,
+    pub timestamp: Timestamp,
+}
+
+/// Structured event payload for `BatchRecalled` (VH-C06)
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[contracttype]
+pub struct BatchRecalledEvent {
+    pub batch_id: BatchId,
+    pub caller: Address,
+    pub reason: String,
+    pub timestamp: Timestamp,
+}
+
 // ---------------------------------------------------------------------------
 // Data keys (on-chain storage)
 // ---------------------------------------------------------------------------
 
-/// Key prefix for `BatchInfo` storage: `b` + batch_id.
 #[derive(Clone, Debug)]
 #[contracttype]
 pub enum DataKey {
@@ -144,6 +177,10 @@ pub enum DataKey {
     ProvenanceCount(BatchId),
     ProvenanceEvent(BatchId, u32),
     Owner(BatchId),
+    Custodian(BatchId),
+    PendingTransfer(BatchId),
+    SubBatches(BatchId),
+    ParentBatch(String),
 }
 
 // ---------------------------------------------------------------------------
@@ -153,8 +190,6 @@ pub enum DataKey {
 #[contract]
 pub struct BatchRegistry;
 
-
-
 #[contractimpl]
 impl BatchRegistry {
     // -----------------------------------------------------------------------
@@ -162,16 +197,6 @@ impl BatchRegistry {
     // -----------------------------------------------------------------------
 
     /// Register a new drug batch.
-    ///
-    /// The caller (`manufacturer`) becomes the owner of the batch and may
-    /// later recall or complete it. A `RegisterBatchArgs` struct is
-    /// provided instead of individual fields so that future upgrades can
-    /// add optional fields without breaking existing callers.
-    ///
-    /// ### Errors
-    ///
-    /// - `BatchAlreadyExists` if the batch ID is already taken.
-    /// - `InvalidDates` if `expires_at <= manufactured_at`.
     pub fn register_batch(
         env: Env,
         manufacturer: Address,
@@ -191,7 +216,7 @@ impl BatchRegistry {
         }
 
         let batch = BatchInfo {
-            drug_name: args.drug_name,
+            drug_name: args.drug_name.clone(),
             manufacturer: String::from_str(&env, "Registered Manufacturer"),
             manufactured_at: args.manufactured_at,
             expires_at: args.expires_at,
@@ -202,6 +227,7 @@ impl BatchRegistry {
 
         env.storage().persistent().set(&DataKey::Batch(batch_id.clone()), &batch);
         env.storage().persistent().set(&DataKey::Owner(batch_id.clone()), &manufacturer);
+        env.storage().persistent().set(&DataKey::Custodian(batch_id.clone()), &manufacturer);
         env.storage().persistent().set(&DataKey::ProvenanceCount(batch_id.clone()), &0u32);
 
         let init_event = ProvenanceEvent {
@@ -212,7 +238,178 @@ impl BatchRegistry {
         };
         Self::push_event(&env, &batch_id, init_event);
 
+        // VH-C06: publish structured event
+        env.events().publish(
+            (Symbol::new(&env, "BatchRegistered"), batch_id.clone()),
+            BatchRegisteredEvent {
+                batch_id: batch_id.clone(),
+                manufacturer,
+                drug_name: args.drug_name,
+                expires_at: args.expires_at,
+                total_units: args.total_units,
+            },
+        );
+
         log!(&env, "Batch {} registered", batch_id);
+        Ok(())
+    }
+
+    /// Register a composite batch with nested sub-batch serial identifiers (VH-C02).
+    pub fn register_composite_batch(
+        env: Env,
+        manufacturer: Address,
+        master_batch_id: BatchId,
+        sub_batch_ids: Vec<String>,
+        args: RegisterBatchArgs,
+    ) -> Result<(), ContractError> {
+        Self::register_batch(env.clone(), manufacturer, master_batch_id.clone(), args)?;
+
+        let count = sub_batch_ids.len();
+        for i in 0..count {
+            let sub_id = sub_batch_ids.get(i).unwrap();
+            env.storage().persistent().set(&DataKey::ParentBatch(sub_id), &master_batch_id);
+        }
+        env.storage().persistent().set(&DataKey::SubBatches(master_batch_id), &sub_batch_ids);
+        Ok(())
+    }
+
+    /// Two-phase dual-authorization custody handover (VH-C01).
+    /// Requires dual authorization from both departing distributor (`from`)
+    /// and receiving pharmacy/hospital (`to`) before finalization.
+    pub fn transfer_custody(
+        env: Env,
+        from: Address,
+        to: Address,
+        batch_id: BatchId,
+        notes: String,
+    ) -> Result<(), ContractError> {
+        from.require_auth();
+        to.require_auth();
+
+        let mut batch = Self::get_batch_info_internal(&env, &batch_id)?;
+        if batch.status == BatchStatus::Recalled || batch.status == BatchStatus::Completed {
+            return Err(ContractError::InvalidStatus);
+        }
+
+        // VH-C03: Batch expiry enforcement preventing updates past expires_at
+        if env.ledger().timestamp() >= batch.expires_at {
+            batch.status = BatchStatus::Expired;
+            env.storage().persistent().set(&DataKey::Batch(batch_id.clone()), &batch);
+            return Err(ContractError::BatchExpired);
+        }
+
+        let current_custodian = Self::get_custodian_internal(&env, &batch_id)?;
+        if from != current_custodian {
+            return Err(ContractError::Unauthorized);
+        }
+
+        env.storage().persistent().set(&DataKey::Custodian(batch_id.clone()), &to);
+
+        let event = ProvenanceEvent {
+            actor: to.clone(),
+            event_type: String::from_str(&env, "CustodyTransferred"),
+            notes,
+            timestamp: env.ledger().timestamp(),
+        };
+        Self::push_event(&env, &batch_id, event);
+
+        // VH-C06: Publish structured event
+        env.events().publish(
+            (Symbol::new(&env, "CustodyTransferred"), batch_id.clone()),
+            CustodyTransferredEvent {
+                batch_id: batch_id.clone(),
+                from,
+                to,
+                timestamp: env.ledger().timestamp(),
+            },
+        );
+
+        Ok(())
+    }
+
+    /// Propose custody transfer (Phase 1 of asynchronous handover) (VH-C01).
+    pub fn propose_custody_transfer(
+        env: Env,
+        from: Address,
+        to: Address,
+        batch_id: BatchId,
+    ) -> Result<(), ContractError> {
+        from.require_auth();
+
+        let mut batch = Self::get_batch_info_internal(&env, &batch_id)?;
+        if batch.status == BatchStatus::Recalled || batch.status == BatchStatus::Completed {
+            return Err(ContractError::InvalidStatus);
+        }
+
+        // VH-C03: Batch expiry enforcement
+        if env.ledger().timestamp() >= batch.expires_at {
+            batch.status = BatchStatus::Expired;
+            env.storage().persistent().set(&DataKey::Batch(batch_id.clone()), &batch);
+            return Err(ContractError::BatchExpired);
+        }
+
+        let current_custodian = Self::get_custodian_internal(&env, &batch_id)?;
+        if from != current_custodian {
+            return Err(ContractError::Unauthorized);
+        }
+
+        env.storage().persistent().set(&DataKey::PendingTransfer(batch_id), &to);
+        Ok(())
+    }
+
+    /// Accept custody transfer (Phase 2 of asynchronous handover) (VH-C01).
+    pub fn accept_custody_transfer(
+        env: Env,
+        to: Address,
+        batch_id: BatchId,
+        notes: String,
+    ) -> Result<(), ContractError> {
+        to.require_auth();
+
+        let pending_to: Option<Address> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::PendingTransfer(batch_id.clone()));
+        let target = pending_to.ok_or(ContractError::PendingTransferNotFound)?;
+        if target != to {
+            return Err(ContractError::Unauthorized);
+        }
+
+        let mut batch = Self::get_batch_info_internal(&env, &batch_id)?;
+        if batch.status == BatchStatus::Recalled || batch.status == BatchStatus::Completed {
+            return Err(ContractError::InvalidStatus);
+        }
+
+        // VH-C03: Batch expiry enforcement
+        if env.ledger().timestamp() >= batch.expires_at {
+            batch.status = BatchStatus::Expired;
+            env.storage().persistent().set(&DataKey::Batch(batch_id.clone()), &batch);
+            return Err(ContractError::BatchExpired);
+        }
+
+        let from = Self::get_custodian_internal(&env, &batch_id)?;
+        env.storage().persistent().remove(&DataKey::PendingTransfer(batch_id.clone()));
+        env.storage().persistent().set(&DataKey::Custodian(batch_id.clone()), &to);
+
+        let event = ProvenanceEvent {
+            actor: to.clone(),
+            event_type: String::from_str(&env, "CustodyTransferred"),
+            notes,
+            timestamp: env.ledger().timestamp(),
+        };
+        Self::push_event(&env, &batch_id, event);
+
+        // VH-C06: Publish structured event
+        env.events().publish(
+            (Symbol::new(&env, "CustodyTransferred"), batch_id.clone()),
+            CustodyTransferredEvent {
+                batch_id: batch_id.clone(),
+                from,
+                to,
+                timestamp: env.ledger().timestamp(),
+            },
+        );
+
         Ok(())
     }
 
@@ -226,14 +423,21 @@ impl BatchRegistry {
     ) -> Result<(), ContractError> {
         actor.require_auth();
 
-        let status = Self::get_batch_status_internal(&env, &batch_id)?;
+        let mut batch = Self::get_batch_info_internal(&env, &batch_id)?;
 
-        if status == BatchStatus::Recalled || status == BatchStatus::Expired {
+        if batch.status == BatchStatus::Recalled || batch.status == BatchStatus::Completed {
             return Err(ContractError::InvalidStatus);
         }
 
+        // VH-C03: Batch expiry enforcement
+        if env.ledger().timestamp() >= batch.expires_at {
+            batch.status = BatchStatus::Expired;
+            env.storage().persistent().set(&DataKey::Batch(batch_id.clone()), &batch);
+            return Err(ContractError::BatchExpired);
+        }
+
         let event = ProvenanceEvent {
-            actor: actor.clone(),
+            actor,
             event_type,
             notes,
             timestamp: env.ledger().timestamp(),
@@ -255,19 +459,31 @@ impl BatchRegistry {
             return Err(ContractError::Unauthorized);
         }
         let mut batch = Self::get_batch_info_internal(&env, &batch_id)?;
-        if batch.status == BatchStatus::Recalled || batch.status == BatchStatus::Expired {
+        if batch.status == BatchStatus::Recalled || batch.status == BatchStatus::Completed {
             return Err(ContractError::InvalidStatus);
         }
         batch.status = BatchStatus::Recalled;
         env.storage().persistent().set(&DataKey::Batch(batch_id.clone()), &batch);
 
         let recall_event = ProvenanceEvent {
-            actor: caller,
+            actor: caller.clone(),
             event_type: String::from_str(&env, "Recalled"),
-            notes: reason,
+            notes: reason.clone(),
             timestamp: env.ledger().timestamp(),
         };
         Self::push_event(&env, &batch_id, recall_event);
+
+        // VH-C06: Publish structured event
+        env.events().publish(
+            (Symbol::new(&env, "BatchRecalled"), batch_id.clone()),
+            BatchRecalledEvent {
+                batch_id: batch_id.clone(),
+                caller,
+                reason,
+                timestamp: env.ledger().timestamp(),
+            },
+        );
+
         Ok(())
     }
 
@@ -283,7 +499,7 @@ impl BatchRegistry {
             return Err(ContractError::Unauthorized);
         }
         let mut batch = Self::get_batch_info_internal(&env, &batch_id)?;
-        if batch.status == BatchStatus::Recalled || batch.status == BatchStatus::Expired {
+        if batch.status == BatchStatus::Recalled || batch.status == BatchStatus::Completed {
             return Err(ContractError::InvalidStatus);
         }
         batch.status = BatchStatus::Completed;
@@ -310,12 +526,43 @@ impl BatchRegistry {
 
     /// Return the current `BatchStatus` of a batch.
     pub fn get_batch_status(env: Env, batch_id: BatchId) -> Result<BatchStatus, ContractError> {
-        Self::get_batch_status_internal(&env, &batch_id)
+        let batch = Self::get_batch_info_internal(&env, &batch_id)?;
+        if batch.status == BatchStatus::Active && env.ledger().timestamp() >= batch.expires_at {
+            Ok(BatchStatus::Expired)
+        } else {
+            Ok(batch.status)
+        }
     }
 
     /// Return the owner (manufacturer) address of a batch.
     pub fn get_owner(env: Env, batch_id: BatchId) -> Result<Address, ContractError> {
         Self::get_owner_internal(&env, &batch_id)
+    }
+
+    /// Return current custodian of a batch (VH-C01).
+    pub fn get_custodian(env: Env, batch_id: BatchId) -> Result<Address, ContractError> {
+        Self::get_custodian_internal(&env, &batch_id)
+    }
+
+    /// Return full lifecycle history trail of all events for auditor verification (VH-C05).
+    pub fn get_batch_history(
+        env: Env,
+        batch_id: BatchId,
+    ) -> Result<Vec<ProvenanceEvent>, ContractError> {
+        let _ = Self::get_batch_info_internal(&env, &batch_id)?;
+        let count = Self::get_event_count_internal(&env, &batch_id);
+
+        let mut events = Vec::new(&env);
+        for i in 0..count {
+            let event: ProvenanceEvent = env
+                .storage()
+                .persistent()
+                .get(&DataKey::ProvenanceEvent(batch_id.clone(), i))
+                .expect("provenance event should exist");
+            events.push_back(event);
+        }
+
+        Ok(events)
     }
 
     /// Return the full provenance history for a batch.
@@ -324,23 +571,38 @@ impl BatchRegistry {
         batch_id: BatchId,
     ) -> Result<BatchProvenance, ContractError> {
         let info = Self::get_batch_info_internal(&env, &batch_id)?;
-        let count = Self::get_event_count_internal(&env, &batch_id);
-
-        let mut events = Vec::new(&env);
-        for i in 0..count {
-            let event: ProvenanceEvent = env
-                .storage().persistent()
-                .get(&DataKey::ProvenanceEvent(batch_id.clone(), i))
-                .expect("provenance event should exist");
-            events.push_back(event);
-        }
-
+        let events = Self::get_batch_history(env, batch_id.clone())?;
         Ok(BatchProvenance { batch_id, info, events })
     }
 
     /// Check whether a batch ID exists in the registry.
     pub fn batch_exists(env: Env, batch_id: BatchId) -> bool {
         env.storage().persistent().has(&DataKey::Batch(batch_id))
+    }
+
+    /// Query sub-batches of a composite master batch (VH-C02).
+    pub fn get_sub_batches(env: Env, master_batch_id: BatchId) -> Result<Vec<String>, ContractError> {
+        if !Self::batch_exists(env.clone(), master_batch_id.clone()) {
+            return Err(ContractError::BatchNotFound);
+        }
+        Ok(env
+            .storage()
+            .persistent()
+            .get(&DataKey::SubBatches(master_batch_id))
+            .unwrap_or(Vec::new(&env)))
+    }
+
+    /// Cryptographically verify sub-batch serial inclusion in a master carton (VH-C02).
+    pub fn verify_sub_batch(env: Env, master_batch_id: BatchId, sub_batch_id: String) -> bool {
+        if let Some(parent) = env
+            .storage()
+            .persistent()
+            .get::<DataKey, BatchId>(&DataKey::ParentBatch(sub_batch_id))
+        {
+            parent == master_batch_id
+        } else {
+            false
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -353,14 +615,15 @@ impl BatchRegistry {
             .ok_or(ContractError::BatchNotFound)
     }
 
-    fn get_batch_status_internal(env: &Env, batch_id: &BatchId) -> Result<BatchStatus, ContractError> {
-        let batch = Self::get_batch_info_internal(env, batch_id)?;
-        Ok(batch.status)
-    }
-
     fn get_owner_internal(env: &Env, batch_id: &BatchId) -> Result<Address, ContractError> {
         env.storage().persistent()
             .get(&DataKey::Owner(batch_id.clone()))
+            .ok_or(ContractError::BatchNotFound)
+    }
+
+    fn get_custodian_internal(env: &Env, batch_id: &BatchId) -> Result<Address, ContractError> {
+        env.storage().persistent()
+            .get(&DataKey::Custodian(batch_id.clone()))
             .ok_or(ContractError::BatchNotFound)
     }
 

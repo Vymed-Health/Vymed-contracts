@@ -49,6 +49,8 @@ stellar/keys/
 *.pem
 
 # Rust / Soroban
+target/
+**/target/
 contracts/batch_registry/target/
 *.wasm
 
