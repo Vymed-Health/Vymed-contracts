@@ -21,7 +21,7 @@ Add Rust docstrings and inline comments detailing two-phase custody transfer log
 
 ---
 
-## #2: Add build status, Soroban SDK version, and Apache-2.0 badges to README.md
+## #2: Add build status, Soroban SDK version, and MIT badges to README.md
 
 - **Labels**: `complexity:trivial, contract, documentation`
 
@@ -32,7 +32,7 @@ Add Rust docstrings and inline comments detailing two-phase custody transfer log
 Update smart contract repository `README.md` with official Shields.io status badges.
 
 ### Requirements
-- Add Shields.io badges for Rust edition 2021, Soroban SDK v22, and Apache-2.0.
+- Add Shields.io badges for Rust edition 2021, Soroban SDK version, and MIT license.
 - Link badges to live GitHub Actions test workflow.
 - Verify clean markdown rendering.
 
