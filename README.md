@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="./frontend/public/logo/vymed_logo.png" alt="Vymed Logo" width="120" height="120" />
+  <img src="https://raw.githubusercontent.com/Vymed-Health/Vymed-frontend/main/public/logo/vymed_logo.png" alt="Vymed Logo" width="120" height="120" />
   <h1 align="center">Vymed</h1>
   <p align="center">
     <strong>Pharmaceutical Provenance on the Stellar Blockchain</strong>
@@ -280,7 +280,7 @@ graph LR
 #### 1. Clone the Repository
 
 ```bash
-git clone https://github.com/your-org/vymed.git
+git clone https://github.com/Vymed-Health/Vymed-contracts.git
 cd vymed
 ```
 
@@ -823,8 +823,8 @@ We welcome contributions from the community! Whether you're a blockchain develop
 
 ## 💬 Community
 
-- **Discussions**: [GitHub Discussions](https://github.com/your-org/vymed/discussions)
-- **Issues**: [GitHub Issues](https://github.com/your-org/vymed/issues)
+- **Discussions**: [GitHub Discussions](https://github.com/Vymed-Health/Vymed-contracts/discussions)
+- **Issues**: [GitHub Issues](https://github.com/Vymed-Health/Vymed-contracts/issues)
 - **Twitter/X**: [@vymed](https://twitter.com/vymed)
 - **Discord**: [Join our Discord](https://discord.gg/vymed)
 
